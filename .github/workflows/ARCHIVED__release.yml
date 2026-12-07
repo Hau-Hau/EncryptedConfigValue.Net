@@ -1,4 +1,6 @@
-name: Release
+# [ARCHIVED] This workflow is no longer used. Will be removed in future.
+
+name: ARCHIVED__Release
 
 on:
   workflow_dispatch:
