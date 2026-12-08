@@ -51,6 +51,8 @@ jobs:
     needs: [init]
     runs-on: ubuntu-latest
     outputs:
+      core: ${{ steps.finalize.outputs.core }}
+      coretest: ${{ steps.finalize.outputs.coretest }}
       module: ${{ steps.finalize.outputs.module }}
       moduletest: ${{ steps.finalize.outputs.moduletest }}
       aspnetcore: ${{ steps.finalize.outputs.aspnetcore }}
@@ -58,6 +60,16 @@ jobs:
       
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/can-update-targetframeworks
+        id: should-update-targetframeworks-core
+        with:
+          project: EncryptedConfigValue
+          target-dotnet-versions: ${{ needs.init.outputs.active-dotnet-version }}
+      - uses: ./.github/actions/can-update-targetframeworks
+        id: should-update-targetframeworks-coretest
+        with:
+          project: EncryptedConfigValue.Test
+          target-dotnet-versions: ${{ needs.init.outputs.active-dotnet-version }}
       - uses: ./.github/actions/can-update-targetframeworks
         id: should-update-targetframeworks-module
         with:
@@ -81,12 +93,75 @@ jobs:
 
       - name: Finalize
         id: finalize
-        # moduletest is checked separately as module is netstandard and moduletest is netcore
+        # moduletest and coretest is checked separately as these modules are netstandard and tests are netcore
         run: |
+          echo "core=${{ steps.should-update-targetframeworks-core.outputs.result }}" >> $GITHUB_OUTPUT
+          echo "coretest=${{ steps.should-update-targetframeworks-coretest.outputs.result }}" >> $GITHUB_OUTPUT
           echo "module=${{ steps.should-update-targetframeworks-module.outputs.result }}" >> $GITHUB_OUTPUT
           echo "moduletest=${{ steps.should-update-targetframeworks-moduletest.outputs.result }}" >> $GITHUB_OUTPUT
           echo "aspnetcore=${{ steps.should-update-targetframeworks-aspnetcore.outputs.result }}" >> $GITHUB_OUTPUT
           echo "cli=${{ steps.should-update-targetframeworks-cli.outputs.result }}" >> $GITHUB_OUTPUT
+
+  update-dotnet-core:
+    needs: [init, should-updated-targetframeworks]
+    if: needs.should-updated-targetframeworks.outputs.core == 'true' || needs.should-updated-targetframeworks.outputs.coretest == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      project: ${{ steps.set-project-name.outputs.value }}
+      branch: ${{ steps.set-branch-name.outputs.value }}  
+      status: ${{ steps.set-status.outputs.value }}  
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set project name
+        id: set-project-name
+        run: |
+          echo "value=EncryptedConfigValue" >> $GITHUB_OUTPUT
+      - name: Set branch name
+        id: set-branch-name
+        run: |
+          echo "value=${{ needs.init.outputs.branch }}/partial/${{ steps.set-project-name.outputs.value }}" >> $GITHUB_OUTPUT
+      - uses: ./.github/actions/setup-dotnet
+      - uses: ./.github/actions/setup-git
+        with:
+          branch: ${{ steps.set-branch-name.outputs.value }}
+          hard-reset: true
+      - uses: ./.github/actions/update-dotnet-version
+        if: needs.should-updated-targetframeworks.outputs.core == 'true'
+        with:
+          project: ${{ steps.set-project-name.outputs.value }}
+          target-dotnet-versions: ${{ needs.init.outputs.active-dotnet-version }}
+      - uses: ./.github/actions/update-dotnet-version
+        if: needs.should-updated-targetframeworks.outputs.coretest == 'true'
+        with:
+          project: ${{ steps.set-project-name.outputs.value }}.Test
+          target-dotnet-versions: ${{ needs.init.outputs.active-dotnet-version }}
+      - uses: ./.github/actions/commit-changes
+        with:
+          message: Update .NET version in ${{ steps.set-project-name.outputs.value }}
+      - uses: ./.github/actions/push-changes
+        with:
+          branch: ${{ steps.set-branch-name.outputs.value }}
+          force: true
+      - name: Set status
+        id: set-status
+        run: |
+          echo "value=true" >> $GITHUB_OUTPUT
+
+  
+  update-dotnet-core-status-tracker:
+    needs: [update-dotnet-core]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      completed: ${{ steps.set-status.outputs.value }}
+    steps:
+      - name: Set status
+        id: set-status
+        run: |
+          echo "value=${{needs.update-dotnet-core.outputs.status || 'false'}}" >> $GITHUB_OUTPUT
 
   update-dotnet-module:
     needs: [init, should-updated-targetframeworks]
@@ -267,7 +342,7 @@ jobs:
 
   update-pipelines:
     needs: [init, should-updated-targetframeworks]
-    if: needs.should-updated-targetframeworks.outputs.module == 'true' || needs.should-updated-targetframeworks.outputs.aspnetcore == 'true' ||  needs.should-updated-targetframeworks.outputs.cli == 'true'
+    if: needs.should-updated-targetframeworks.outputs.core == 'true' || needs.should-updated-targetframeworks.outputs.coretest == 'true' || needs.should-updated-targetframeworks.outputs.module == 'true' || needs.should-updated-targetframeworks.outputs.moduletest == 'true' || needs.should-updated-targetframeworks.outputs.aspnetcore == 'true' ||  needs.should-updated-targetframeworks.outputs.cli == 'true'
     runs-on: ubuntu-latest
     outputs:
       branch: ${{ steps.set-branch-name.outputs.value }}
@@ -321,6 +396,7 @@ jobs:
 
   collect:
     needs: [
+      update-dotnet-core-status-tracker,
       update-dotnet-module-status-tracker,
       update-dotnet-aspnetcore-status-tracker,
       update-dotnet-cli-status-tracker,
@@ -335,6 +411,7 @@ jobs:
         id: set-status
         run: |
           values=(
+            '${{ needs.update-dotnet-core-status-tracker.outputs.completed || 'false' }}'
             '${{ needs.update-dotnet-module-status-tracker.outputs.completed || 'false' }}'
             '${{ needs.update-dotnet-aspnetcore-status-tracker.outputs.completed || 'false' }}'
             '${{ needs.update-dotnet-cli-status-tracker.outputs.completed || 'false' }}'
@@ -366,6 +443,7 @@ jobs:
           run: |
            TARGET_BRANCH="${{ needs.init.outputs.branch }}"
            PARTIAL_BRANCHES=(
+             "${{ needs.init.outputs.branch }}/partial/EncryptedConfigValue"
              "${{ needs.init.outputs.branch }}/partial/EncryptedConfigValue.Module"
              "${{ needs.init.outputs.branch }}/partial/EncryptedConfigValue.AspNetCore"
              "${{ needs.init.outputs.branch }}/partial/EncryptedConfigValue.Cli"
