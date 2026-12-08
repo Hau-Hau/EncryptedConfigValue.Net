@@ -20,7 +20,11 @@ runs:
           $csprojContent = Get-Content $csprojPath
           $csprojContent | ForEach-Object {
               if ($_ -match '<TargetFramework>(net[0-9]+\.[0-9]+)</TargetFramework>') {
-                  $newVersion = $TargetDotnetVersions | Sort-Object { [version]($_ -replace "net", "") } -Descending | Select-Object -First 1
+                  $newVersion = $TargetDotnetVersions | Sort-Object {
+                      $v = $_ -replace "net", ""
+                      if ($v -match '^\d+$') { return [version]"$v.0" }
+                      return [version]$v
+                  } -Descending | Select-Object -First 1
                   $currentFramework = $matches[1]
                   if ($currentFramework -match '^net[0-9]+\.[0-9]+$') {
                       $updatedContent = $csprojContent -replace "<TargetFramework>$currentFramework</TargetFramework>", "<TargetFramework>$newVersion</TargetFramework>"
